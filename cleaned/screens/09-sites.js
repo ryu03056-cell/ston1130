@@ -479,8 +479,12 @@ function SitesManager({
       didInit.current = true;
       return;
     } // 현재 탭에 데이터 있음
-    const years = Object.keys(db).sort((a, b) => b - a);
-    for (const y of years) for (const h of Object.keys(db[y] || {})) {
+    /* 가장 최근 반기부터 찾는다 — 해가 바뀌어 새 반기가 아직 비어 있을 때 직전 하반기가 열리게.
+       (예전에는 같은 해 안에서 상반기를 먼저 집어, 1월이 되면 지난해 상반기가 열렸다) LH 같은 글자 키는 맨 뒤 */
+    const yNum = y => /^\d+$/.test(String(y)) ? +y : -1;
+    const hOrd = h => h === "하반기" ? 0 : h === "상반기" ? 1 : 2;
+    const years = Object.keys(db).sort((a, b) => yNum(b) - yNum(a));
+    for (const y of years) for (const h of Object.keys(db[y] || {}).sort((a, b) => hOrd(a) - hOrd(b))) {
       if ((db[y]?.[h] || []).length) {
         setYr(y);
         setHalf(h);

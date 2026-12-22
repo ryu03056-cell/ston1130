@@ -4,6 +4,46 @@
    │ ※ index.cleaned.html 이 번호 순서대로 불러옵니다. 순서를 바꾸면 안 됩니다.
    └────────────────────────────────────────────────────────────── */
 /* ══════════════════════════════════════════════════════════════
+   여러 반기 시트 연동 함수 묶음 (2026-12)
+   본체는 data/12b-sheet-multi.js 에 있다. 그 파일이 안 불린 채 이 파일만 새 버전으로 열리는 경우가 있다
+   (index.html 만 옛 것으로 남았거나, 통신이 끊겨 캐시된 옛 index.html 이 나온 기기).
+   그때 화면이 멈추지 않도록 "26년(하) 탭 하나"로 도는 최소 대체품을 둔다 — 예전 동작과 같다.
+   12b 가 불렸으면 대체품은 쓰이지 않는다.
+══════════════════════════════════════════════════════════════ */
+const sheetMulti = typeof sheetContexts === "function" && typeof sheetFlowOf === "function" && typeof sheetNoTrusted === "function" && typeof sheetRowStale === "function" && typeof sheetDiffAll === "function" ? {
+  contexts: sheetContexts,
+  flowOf: sheetFlowOf,
+  noTrusted: sheetNoTrusted,
+  rowStale: sheetRowStale,
+  diffAll: sheetDiffAll
+} : {
+  contexts: j => {
+    const sites = j && Array.isArray(j.sites) ? j.sites : [];
+    const name = `${String(SHEET_YEAR).slice(2)}년(${SHEET_HALF === "상반기" ? "상" : "하"})`;
+    return [{
+      year: SHEET_YEAR,
+      half: SHEET_HALF,
+      name,
+      tag: name,
+      sites,
+      rows: sites,
+      flow: j && j.flow || {},
+      flowDup: [],
+      legacy: true,
+      error: null,
+      flowName: "워크플로우",
+      staleRows: 0,
+      staleSet: null,
+      hold: false
+    }];
+  },
+  flowOf: (ctx, r) => ctx && r ? (ctx.flow || {})[`${r.region}|${r.school}`] : undefined,
+  noTrusted: () => true,
+  rowStale: () => false,
+  diffAll: (before, after, diffOne) => diffOne(before, after)
+};
+
+/* ══════════════════════════════════════════════════════════════
    로그인 화면 (이메일/비밀번호)
 ══════════════════════════════════════════════════════════════ */
 function LoginScreen({
@@ -498,7 +538,7 @@ function App() {
       if (!j || !j.ok) throw new Error(j && j.error || "시트를 읽지 못했습니다");
       if (!Array.isArray(j.sites)) throw new Error("시트 내용이 올바르지 않습니다");
       /* 직전에 받은 것과 견줘 무엇이 바뀌었는지 찾는다 (처음 받을 때는 건너뜀) */
-      const ch = diffSheet(prevSheet.current, j);
+      const ch = sheetMulti.diffAll(prevSheet.current, j, diffSheet); /* 반기 탭마다 견준다 (12b-sheet-multi.js) */
       prevSheet.current = j;
       if (ch.length) setSheetChanges(prev => [...ch, ...prev].slice(0, 200));
       setSheet(j);
@@ -1013,34 +1053,60 @@ function App() {
   }, [db]);
 
   /* 시트와 짝지은 결과 — 어느 현장이 시트 몇 행에 붙는지.
-     · 시트가 담은 반기(26년 하반기)만 대상으로 삼는다
+     · 시트가 담은 반기만 대상으로 삼는다 — 반기 탭(26년(하), 27년(상) …)마다 따로 짝짓는다
      · 한 시트 줄에는 앱 현장 하나만 붙는다 */
   const sheetMatch = useMemo(() => {
     if (!sheet || !sheet.sites) return null;
-    const rows = sheet.sites;
     const map = {},
       unmatched = [],
-      taken = {};
+      parts = [];
+    let total = 0,
+      targetN = 0;
+    /* 반기 탭 목록 — 탭이 26년(하) 하나뿐이면 예전과 똑같이 한 번만 돈다 (12b-sheet-multi.js) */
+    const ctxs = sheetMulti.contexts(sheet);
+    ctxs.forEach(ctx => {
+    const part = {
+      name: ctx.name,
+      year: ctx.year,
+      half: ctx.half,
+      legacy: !!ctx.legacy,
+      error: ctx.error || null,
+      hold: !!ctx.hold,
+      stale: ctx.staleRows || 0,
+      flowName: ctx.flowName || null,
+      total: ctx.sites.length,
+      target: 0,
+      matched: 0,
+      unmatched: 0
+    };
+    parts.push(part);
+    /* 열 배치가 달라 못 읽은 탭(error), 아직 지난 반기 내용 그대로인 탭(hold) — 그 반기는 건드리지 않는다.
+       (짝짓지 않으니 자동 반영도, 휴지통 되살리기도, 새로 만들기도 일어나지 않는다) */
+    if (ctx.error || ctx.hold) return;
+    /* 새 반기 탭에서는 "아직 안 고친 줄"을 뺀 줄만 쓴다 (26년(하)는 전부) */
+    const rows = ctx.rows;
+    const taken = {};
+    const mapN0 = Object.keys(map).length,
+      unN0 = unmatched.length;
 
     /* 이 반기 현장만 — 다른 반기는 애초에 후보에서 뺀다 */
     /* 휴지통에 있는 현장도 짝짓기 후보에 넣는다 — 시트에 여전히 있으면 시트가 주인이니 되살린다 */
     const trashed = [];
-    toArr(db[SHEET_YEAR] && db[SHEET_YEAR][SHEET_HALF]).forEach(x => {
+    toArr(db[ctx.year] && db[ctx.year][ctx.half]).forEach(x => {
       if (x && x.deleted) trashed.push({
         ...x,
-        _year: SHEET_YEAR,
-        _half: SHEET_HALF
+        _year: ctx.year,
+        _half: ctx.half
       });
     });
-    const target = [...allSchools.filter(s => s._year === SHEET_YEAR && s._half === SHEET_HALF), ...trashed];
-    const skipped = allSchools.length - target.length;
+    const target = [...allSchools.filter(s => s._year === ctx.year && s._half === ctx.half), ...trashed];
 
     /* 살아있는 앱 현장 이름들 — No. 로 이을 때 "그 이름의 주인이 따로 있는지" 보려고 */
     const appNames = new Set(target.filter(s => !s.deleted).map(s => normName(s.school)));
     /* 사람이 직접 고른 것을 먼저 처리해 자리를 잡아준다 */
     const ordered = [...target].sort((a, b) => (syncMap[b.id] ? 1 : 0) - (syncMap[a.id] ? 1 : 0));
     ordered.forEach(s => {
-      const m = matchSheetRow(s, rows, syncMap, appNames);
+      const m = matchSheetRow(s, rows, syncMap, appNames, sheetMulti.noTrusted(ctx, s));
       if (m.row) {
         const rk = String(m.row.row);
         /* 이미 다른 현장이 차지한 줄이면 사람이 확인하게 넘긴다 */
@@ -1055,7 +1121,8 @@ function App() {
         taken[rk] = s.id;
         map[s.id] = {
           row: m.row,
-          by: m.by
+          by: m.by,
+          ctx
         };
       } else if (m.by !== "앱 전용") {
         unmatched.push({
@@ -1069,9 +1136,10 @@ function App() {
     /* 이름 경쟁에서 밀린 현장("다른 현장이 사용 중")은 No. 로 한 번 더 잇는다.
        같은 학교가 앱에 둘인데 시트에서 한쪽 이름이 바뀐 경우(예: 은혜고 No.247 → 율곡연수원) —
        시트에 그 No. 가 하나뿐이고 그 줄이 아직 비어 있을 때만 */
-    for (let i = unmatched.length - 1; i >= 0; i--) {
+    for (let i = unmatched.length - 1; i >= unN0; i--) {
       const u = unmatched[i];
       if (u.by !== "다른 현장이 사용 중" || u.site.deleted) continue;
+      if (!sheetMulti.noTrusted(ctx, u.site)) continue; /* 새 반기 탭: 그 탭에서 받은 No. 가 아니면 No. 로 잇지 않는다 */
       const no = String(u.site.no || "").trim();
       if (!no) continue;
       const byNo = rows.filter(r => String(r.no || "").trim() === no);
@@ -1080,19 +1148,33 @@ function App() {
       taken[String(byNo[0].row)] = u.site.id;
       map[u.site.id] = {
         row: byNo[0],
-        by: "No.로 연결 (이름 바뀜)"
+        by: "No.로 연결 (이름 바뀜)",
+        ctx
       };
       unmatched.splice(i, 1);
     }
 
+    /* 이 반기 탭 몫 정리 */
+    total += ctx.sites.length;
+    targetN += target.length;
+    part.target = target.length;
+    part.matched = Object.keys(map).length - mapN0;
+    part.unmatched = unmatched.length - unN0;
+    /* 처음 연동한 반기가 아니면 어느 탭 것인지 사유 옆에 적어준다 */
+    if (!ctx.legacy) for (let i = unN0; i < unmatched.length; i++) unmatched[i].by = `${unmatched[i].by} · ${ctx.name}`;
+    });
+
     return {
       map,
       unmatched,
-      total: rows.length,
+      total,
       matched: Object.keys(map).length,
-      target: target.length,
-      skipped,
-      at: sheet.at /* 어느 시트로 계산했는지 — 자동 반영이 새 시트인지 가릴 때 쓴다 */
+      target: targetN,
+      skipped: allSchools.length - targetN,
+      at: sheet.at, /* 어느 시트로 계산했는지 — 자동 반영이 새 시트인지 가릴 때 쓴다 */
+      ctxs, /* 반기 탭 목록 (자동 반영·자동 생성이 같은 목록을 쓴다) */
+      parts, /* 탭별 현황 (설정 화면 표시용) */
+      sheetsError: sheet.sheetsError || null /* 다른 반기 탭 목록을 읽다 난 오류 (설정 화면 표시용) */
     };
   }, [sheet, allSchools, syncMap, db]);
 
@@ -1114,24 +1196,26 @@ function App() {
     if (appliedAt.current === key) return;
     appliedAt.current = key;
 
-    const flow = sheet.flow || {};
     const patch = {};
-    /* 휴지통 현장도 돈다 — 시트에 있으면 되살린다 */
+    /* 휴지통 현장도 돈다 — 시트에 있으면 되살린다 (반기 탭마다. 짝지어진 것만 아래에서 쓰인다) */
     const trashedAll = [];
-    toArr(db[SHEET_YEAR] && db[SHEET_YEAR][SHEET_HALF]).forEach(x => {
+    sheetMatch.ctxs.forEach(ctx => toArr(db[ctx.year] && db[ctx.year][ctx.half]).forEach(x => {
       if (x && x.deleted) trashedAll.push({
         ...x,
-        _year: SHEET_YEAR,
-        _half: SHEET_HALF
+        _year: ctx.year,
+        _half: ctx.half
       });
-    });
+    }));
     [...allSchools, ...trashedAll].forEach(s => {
       const m = sheetMatch.map[s.id];
       if (!m) return;
       const r = m.row;
-      const fl = flow[`${r.region}|${r.school}`];
+      /* 그 줄의 워크플로우 — 26년(하)는 예전 그대로, 새 반기 탭은 같은 학교 두 줄을 No.·점검종류로 가른다 (12b-sheet-multi.js) */
+      const fl = sheetMulti.flowOf(m.ctx, r);
       const next = {};
       if (s.deleted) next.deleted = null; /* 시트에 있으니 휴지통에서 꺼낸다 */
+      /* 새 반기 탭과 이어진 현장에는 반기 표시("27년(상)")를 적어 둔다 — 그 탭에서 받은 No. 인지 가리는 데 쓴다 (sheetNoTrusted) */
+      if (!m.ctx.legacy && s.sheetTab !== m.ctx.tag) next.sheetTab = m.ctx.tag;
       if ((r.start || "") !== (s.start || "")) next.start = r.start || "";
       /* 현장조사 첫날 — 시트가 주인. 여러 날(fieldEnd·fieldExtra)과 날짜별 인원은 앱에만 있으니 건드리지 않는다.
          다만 첫날이 바뀌어 종료일이 첫날보다 앞서게 되면 종료일은 비운다(뒤집힌 기간은 뜻이 없다).
@@ -1147,7 +1231,7 @@ function App() {
       if ((r.end || "") !== (s.end || "")) next.end = r.end || "";
       /* 납품 — 시트 열 + 워크플로우 납품 칸을 합쳐서 */
       {
-        const dv = parseDelivery(r, fl ? fl.steps : null);
+        const dv = parseDelivery(r, fl ? fl.steps : null, m.ctx.legacy ? undefined : m.ctx.year); /* 새 반기 탭만 새 규칙 */
         if ((dv.date || "") !== (s.deliverDate || "")) next.deliverDate = dv.date || "";
         if ((dv.way || "") !== (s.deliverWay || "")) next.deliverWay = dv.way || "";
         if ((dv.by || "") !== (s.deliverBy || "")) next.deliverBy = dv.by || "";
@@ -1195,7 +1279,10 @@ function App() {
       {
         const a = JSON.stringify(Object.keys(fs).sort().map(k => [k, fs[k]]));
         const b = JSON.stringify(Object.keys(s.flow || {}).sort().map(k => [k, (s.flow || {})[k]]));
-        if (a !== b || !s.flow) next.flow = fs;
+        /* (2026-12) 예전에는 "|| !s.flow" 가 붙어 있었다. 워크플로우 줄이 없는 현장은 fs 가 {} 인데 서버는 빈 값을 저장하지 않아
+           다시 읽으면 flow 가 없다 → 5분마다 "바뀌었다"로 보고 그 현장을 통째로 다시 저장했다 (워크플로우 탭이 아직 없는 새 반기 탭이면 전부).
+           값이 실제로 다를 때만 반영한다 */
+        if (a !== b) next.flow = fs;
       }
       if (Object.keys(next).length) patch[s.id] = next;
     });
@@ -1203,27 +1290,37 @@ function App() {
        · 이미 짝지어진 시트 행은 건너뛴다
        · 앱에 이름이 비슷한 현장(휴지통 포함)이 있으면 만들지 않는다 → 사람이 설정에서 연결
        · "앱 전용" 으로 지정된 것도 건너뛴다 */
-    const takenRows = new Set(Object.values(sheetMatch.map).map(m => String(m.row.row)));
     const matchedIds = new Set(Object.keys(sheetMatch.map)); /* 이미 시트 행과 짝지어진 앱 현장 */
+    const toCreate = [],
+      createAt = []; /* createAt[i] = toCreate[i] 가 들어갈 [연도, 반기] */
+    /* 반기 탭마다 — 그 탭이 담은 반기만 본다. 다른 반기의 같은 학교는 다른 계약이니 상관없다 */
+    sheetMatch.ctxs.forEach(ctx => {
+    /* 열 배치가 달라 못 읽은 탭(error), 아직 지난 반기 내용 그대로인 탭(hold)에서는 만들지 않는다 */
+    if (ctx.error || ctx.hold) return;
+    const takenRows = new Set(Object.values(sheetMatch.map).filter(m => m.ctx === ctx).map(m => String(m.row.row)));
     /* 이름별로 "아직 짝 없는 앱 현장이 있는지" — 있으면 사람이 연결해야 하니 만들지 않는다.
        같은 이름이라도 전부 짝지어져 있으면(예: 같은 학교 두 번째 계약) 새로 만든다. */
-    /* 시트가 담은 반기(26년 하반기)만 본다 — 다른 반기의 같은 학교는 다른 계약이니 상관없다 */
     const unmatchedNames = new Set(),
       allNos = new Set();
-    toArr(db[SHEET_YEAR] && db[SHEET_YEAR][SHEET_HALF]).forEach(x => {
+    toArr(db[ctx.year] && db[ctx.year][ctx.half]).forEach(x => {
       if (!x || !x.school) return;
       if (!x.deleted && !matchedIds.has(x.id)) unmatchedNames.add(normName(x.school));
-      /* 이미 다른 행에 붙은 현장의 No. 는 소모된 것 — 짝 없는 현장의 No. 만 차단 근거로 */
-      if (x.no && !matchedIds.has(x.id)) allNos.add(String(x.no).trim());
+      /* 이미 다른 행에 붙은 현장의 No. 는 소모된 것 — 짝 없는 현장의 No. 만 차단 근거로.
+         새 반기 탭에서는 그 탭에서 받은 No. 만 센다 (다른 반기에서 복사해 온 현장의 옛 No. 가 새 줄을 막으면 안 된다) */
+      if (x.no && !matchedIds.has(x.id) && sheetMulti.noTrusted(ctx, x)) allNos.add(String(x.no).trim());
     });
-    const toCreate = [];
-    sheet.sites.forEach(r => {
+    ctx.rows.forEach(r => {
       if (takenRows.has(String(r.row))) return;
       if (!r.school) return;
       if (unmatchedNames.has(normName(r.school))) return; /* 짝 없는 같은 이름이 앱에 있다 → 사람이 연결 */
       if (r.no && allNos.has(String(r.no).trim())) return; /* 같은 No. 가 앱에 있다 → 이름만 바뀐 것, 만들지 않음 */
-      const fl = flow[`${r.region}|${r.school}`];
-      toCreate.push(siteFromSheetRow(r, fl ? fl.steps : null, SHEET_YEAR, SHEET_HALF));
+      if (sheetMulti.rowStale(ctx, r)) return; /* 새 반기 탭의 "아직 안 고친 줄" — 시트에서 고치면 그때 만든다 (ctx.rows 에서 이미 빠져 있다) */
+      const fl = sheetMulti.flowOf(ctx, r);
+      const made = siteFromSheetRow(r, fl ? fl.steps : null, ctx.year, ctx.half, !ctx.legacy);
+      if (!ctx.legacy) made.sheetTab = ctx.tag; /* 어느 반기 탭에서 만들어졌는지 (sheetNoTrusted) */
+      toCreate.push(made);
+      createAt.push([ctx.year, ctx.half]);
+    });
     });
     if (toCreate.length) {
       setSheetChanges(prev => [...toCreate.map(c => ({
@@ -1265,11 +1362,13 @@ function App() {
       });
       /* ② 새 현장 붙이기 — ①이 끝난 뒤에. 앞에 하면 ①이 그 반기를 덮어써서 새 현장이 사라진다 */
       if (toCreate.length) {
-        out[SHEET_YEAR] = {
-          ...(out[SHEET_YEAR] || {})
-        };
-        const cur = toArr(out[SHEET_YEAR][SHEET_HALF]);
-        out[SHEET_YEAR][SHEET_HALF] = [...cur, ...toCreate];
+        toCreate.forEach((c, i) => {
+          const [cy, ch] = createAt[i];
+          out[cy] = {
+            ...(out[cy] || {})
+          };
+          out[cy][ch] = [...toArr(out[cy][ch]), c];
+        });
         changed = true;
       }
       return changed ? out : prev;

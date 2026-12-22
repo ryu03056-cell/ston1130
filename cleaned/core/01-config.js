@@ -163,7 +163,7 @@ const MAIL_DELIVERERS = ["함예린", "김유빈", "김도경"];
 /* 워크플로우 "납품" 칸 ("0917함예린" · "0828 박두환" · "ex) 0825 김도경") 과
    시트 납품유무·납품방법·납품일 을 합쳐 하나로 정리한다.
    → { done, way: "우편"|"직납"|"", by, date } */
-const parseDelivery = (r, flowSteps) => {
+const parseDelivery = (r, flowSteps, baseYear) => {
   /* 납품 판정 규칙 (2026-09 정정)
      · 완료 = 실제 기록이 있을 때만: 시트 납품유무 "완료" / 납품 칸 체크 / 납품 칸에 "0917함예린" 같은 기록(날짜가 오늘 이후면 아직 예정)
      · "ex) 0825 김도경" 은 시트 예시 문구 — 기록이 아니다
@@ -174,10 +174,26 @@ const parseDelivery = (r, flowSteps) => {
   const checked = !isExample && /^true$/i.test(src);
   let raw = isExample ? "" : src;
   if (/^(false|true)$/i.test(raw)) raw = ""; /* 체크박스 값은 이름이 아니다 */
-  const m = raw.match(/(\d{2})(\d{2})\s*(.*)$/);
+  /* (2026-12) baseYear = 새 반기 탭의 연도 (27년(상) 탭이면 "2027"). 주면 아래 "새 탭 규칙"으로 읽는다.
+     안 주면(처음 연동한 26년 하반기) 예전과 한 글자도 다르지 않게 읽는다 — 옛 버전 앱과 같은 값을 내야
+     두 버전이 서로의 값을 덮어쓰며 다투지 않고, 이미 저장된 26년(하) 현장 수백 곳이 한꺼번에 다시 저장되지도 않는다.
+     새 탭 규칙:
+     · 납품 칸에 날짜가 통째로 온 경우("2027-04-15", 시트 '납품일정' 열이 날짜 칸이라 실제로는 이 꼴) →
+       그 날짜가 기록 날짜. 오늘 이후면 아직 예정. 이름이 아니므로 납품자는 비운다
+     · 월일만 적은 기록("0105 김도경")은 착수일(없으면 계약일 → 조사일) 이후 처음 오는 그 월일로 본다
+       (12월 착수 → "0105" 는 다음 해 1월 5일, "1228" 은 그 해 12월 28일). 견줄 날짜가 없으면 탭의 연도 */
+  const fullD = baseYear && /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : "";
+  const m = fullD ? null : raw.match(/(\d{2})(\d{2})\s*(.*)$/);
   const okMD = !!m && +m[1] >= 1 && +m[1] <= 12 && +m[2] >= 1 && +m[2] <= 31;
-  const recDate = okMD ? `${SHEET_YEAR}-${m[1]}-${m[2]}` : "";
-  const by = m ? m[3].trim() : raw.replace(/[\d\s]/g, "");
+  let recDate = fullD || (okMD ? `${baseYear || SHEET_YEAR}-${m[1]}-${m[2]}` : "");
+  if (baseYear && recDate && !fullD) {
+    const anchor = [r.start, r.contract, r.field].map(d => String(d || "")).find(d => /^\d{4}-\d{2}-\d{2}$/.test(d));
+    if (anchor) {
+      recDate = `${anchor.slice(0, 4)}${recDate.slice(4)}`;
+      if (recDate < anchor) recDate = `${+anchor.slice(0, 4) + 1}${recDate.slice(4)}`;
+    }
+  }
+  const by = fullD ? "" : m ? m[3].trim() : raw.replace(/[\d\s]/g, "");
   let date = r.deliver || "";
   if (!date && recDate) date = recDate;
   const sheetWay = String(r.deliverW || "").trim();
@@ -207,12 +223,15 @@ const deliveryOf = s => {
   if (s.deliverDone) { /* 실제 납품 기록이 있을 때만 완료 (방법만 적어둔 건 예정) */
     const way = s.deliverWay || "";
     const md = s.deliverDate ? s.deliverDate.slice(5).replace(/^0/, "").replace("-", "/").replace(/\/0/, "/") : "";
+    /* 납품 칸에 날짜가 통째로 들어온 26년(하) 현장은 납품자 자리에 "-12-01" 같은 날짜 조각이 저장돼 있다.
+       이름이 아니니 화면에는 보여주지 않는다 (저장된 값은 그대로 둔다) */
+    const dby = /^-\d{2}-\d{2}$/.test(String(s.deliverBy || "")) ? "" : s.deliverBy || "";
     return {
       state: "완료",
       way,
-      by: s.deliverBy || "",
+      by: dby,
       date: s.deliverDate || "",
-      label: [way || "납품", md, s.deliverBy].filter(Boolean).join(" ")
+      label: [way || "납품", md, dby].filter(Boolean).join(" ")
     };
   }
   if (s.deliverDate || s.deliverWay) {

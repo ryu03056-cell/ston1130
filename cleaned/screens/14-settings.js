@@ -1316,7 +1316,7 @@ function SettingsPage({
       marginBottom: 10,
       flexWrap: "wrap"
     }
-  }, [[`${SHEET_YEAR}년 ${SHEET_HALF} 현장`, sheetMatch.target, C.blue], ["연동됨", sheetMatch.matched, C.green], ["확인 필요", sheetMatch.unmatched.length, sheetMatch.unmatched.length ? C.orange : C.t4]].map(([lab, n, col]) => /*#__PURE__*/React.createElement("div", {
+  }, [[sheetMatch.parts && sheetMatch.parts.length > 1 ? "시트 연동 반기 현장" : `${SHEET_YEAR}년 ${SHEET_HALF} 현장`, sheetMatch.target, C.blue], ["연동됨", sheetMatch.matched, C.green], ["확인 필요", sheetMatch.unmatched.length, sheetMatch.unmatched.length ? C.orange : C.t4]].map(([lab, n, col]) => /*#__PURE__*/React.createElement("div", {
     key: lab,
     style: {
       flex: 1,
@@ -1344,7 +1344,29 @@ function SettingsPage({
       color: C.t4,
       marginBottom: 10
     }
-  }, "마지막 확인 ", new Date(sheetAt).toLocaleTimeString("ko-KR"), " · 5분마다 자동으로 다시 봅니다", sheetMatch.skipped > 0 ? ` · 다른 반기 ${sheetMatch.skipped}건은 연동하지 않습니다 (시트가 ${SHEET_YEAR}년 ${SHEET_HALF} 것이라서)` : ""), sheetMatch.unmatched.length === 0 ? /*#__PURE__*/React.createElement("div", {
+  }, "마지막 확인 ", new Date(sheetAt).toLocaleTimeString("ko-KR"), " · 5분마다 자동으로 다시 봅니다", sheetMatch.skipped > 0 ? sheetMatch.parts && sheetMatch.parts.length > 1 ? ` · 시트에 탭이 없는 반기 ${sheetMatch.skipped}건은 연동하지 않습니다` : ` · 다른 반기 ${sheetMatch.skipped}건은 연동하지 않습니다 (시트가 ${SHEET_YEAR}년 ${SHEET_HALF} 것이라서)` : ""), /* 반기 탭이 둘 이상이면 탭별 현황을 한 줄씩 보여준다 (12b-sheet-multi.js) */
+  (sheetMatch.sheetsError || sheetMatch.parts && sheetMatch.parts.length > 1) && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginBottom: 10,
+      padding: "8px 11px",
+      borderRadius: 8,
+      background: C.surfaceL,
+      border: BD
+    }
+  }, sheetMatch.sheetsError ? /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      color: C.orange,
+      lineHeight: 1.7
+    }
+  }, "⚠ 26년(하) 말고 다른 반기 탭을 읽지 못했습니다 — ", String(sheetMatch.sheetsError)) : null, (sheetMatch.parts || []).length > 1 ? sheetMatch.parts.map(pt => /*#__PURE__*/React.createElement("div", {
+    key: pt.name,
+    style: {
+      fontSize: 12,
+      color: pt.error || pt.hold ? C.orange : C.t2,
+      lineHeight: 1.7
+    }
+  }, /*#__PURE__*/React.createElement("b", null, pt.name), pt.error ? ` — ⚠ 읽지 않음: ${pt.error}` : pt.hold ? ` — ⚠ 시트 ${pt.total}줄 중 ${pt.stale}줄이 지난 반기 내용 그대로라, 이 탭은 아직 연동하지 않고 기다립니다 (날짜를 고치거나 지우면 시작)` : ` — 시트 ${pt.total}줄 · 앱 ${pt.target}곳 중 ${pt.matched}곳 연동` + (pt.legacy ? "" : pt.flowName ? ` · 워크플로우 탭 "${pt.flowName}"` : " · 워크플로우 탭 없음(16단계 비어 보임)") + (pt.stale ? ` · 아직 안 고친 ${pt.stale}줄(지난 반기 날짜이거나 앞 탭과 같은 줄)은 건너뜀` : ""))) : null), sheetMatch.unmatched.length === 0 ? /*#__PURE__*/React.createElement("div", {
     style: {
       padding: 11,
       borderRadius: 8,

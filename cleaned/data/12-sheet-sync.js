@@ -15,7 +15,9 @@ const SHEET_KEY = "ston-live-2026";
 
 /* 시트가 담고 있는 반기 — 이 반기 현장만 연동한다.
    시트가 26년(하) 하나뿐이라, 다른 반기까지 맞추면
-   상반기 값이 하반기 행에 잘못 써지는 사고가 난다. */
+   상반기 값이 하반기 행에 잘못 써지는 사고가 난다.
+   (2026-12) 시트에 "27년(상)" 같은 반기 탭이 더 생기면 그 반기도 함께 연동한다 → 12b-sheet-multi.js.
+   아래 SHEET_YEAR·SHEET_HALF 는 "처음 연동한 반기"로 남는다 — 해가 바뀌어도 바꾸지 않는다. */
 /* 워크플로우 시트의 16단계 — 시트가 주인, 앱은 보여주기만 */
 const FLOW16 = ["계약서발송", "착수계발송", "앱야장작성", "현장조사", "야장엑셀화", "체크리스트", "부록작업", "워드생성", "워드수정", "PDF", "검토", "검수", "제본", "납품", "완수계발송", "계산서발행"];
 const FLOW16_LABEL = {
@@ -66,8 +68,9 @@ const sheetFms = r => {
   return pw ? `${id} // ${pw}` : id;
 };
 
-/* 시트 한 줄 → 앱 현장 하나. 시트에 있는 것만 채우고 인원·여러 날 등은 비워둔다 */
-function siteFromSheetRow(r, flowSteps, yr, half) {
+/* 시트 한 줄 → 앱 현장 하나. 시트에 있는 것만 채우고 인원·여러 날 등은 비워둔다
+   newTab = 새 반기 탭(27년(상) …)에서 온 줄 → 납품 칸을 새 탭 규칙으로 읽는다 (parseDelivery 설명 참고) */
+function siteFromSheetRow(r, flowSteps, yr, half, newTab) {
   const kindOf = kindToBK;
   const blds = (r.buildings || []).map(b => ({
     b: b.b || "",
@@ -97,10 +100,10 @@ function siteFromSheetRow(r, flowSteps, yr, half) {
     start: r.start || "",
     field: r.field || "",
     end: r.end || "",
-    deliverDate: parseDelivery(r, flowSteps).date || "",
-    deliverWay: parseDelivery(r, flowSteps).way || "",
-    deliverBy: parseDelivery(r, flowSteps).by || "",
-    deliverDone: !!parseDelivery(r, flowSteps).done,
+    deliverDate: parseDelivery(r, flowSteps, newTab ? yr : undefined).date || "",
+    deliverWay: parseDelivery(r, flowSteps, newTab ? yr : undefined).way || "",
+    deliverBy: parseDelivery(r, flowSteps, newTab ? yr : undefined).by || "",
+    deliverDone: !!parseDelivery(r, flowSteps, newTab ? yr : undefined).done,
     headcount: 1,
     assignees: [],
     /* 신규 여부는 시트 A열의 "신규" 로 정한다 */
@@ -128,7 +131,9 @@ function siteFromSheetRow(r, flowSteps, yr, half) {
 
 /* 시트 한 줄을 찾는다 — 단계별로 좁혀간다.
    같은 학교가 두 번 나오면 점검종류·동 이름·FMS 로 갈라낸다. */
-function matchSheetRow(site, rows, saved, appNames) {
+function matchSheetRow(site, rows, saved, appNames, noOk) {
+  /* noOk === false 이면 No. 로는 잇지 않는다 — 새 반기 탭에서 No. 를 믿을 수 없는 현장 (12b-sheet-multi.js sheetNoTrusted).
+     안 주면 예전 그대로 */
   const memo = saved && saved[site.id];
   if (memo === "none") return {
     row: null,
@@ -149,7 +154,7 @@ function matchSheetRow(site, rows, saved, appNames) {
     /* 안전장치 — 앱의 No. 가 틀린 경우가 있어서:
        · 휴지통 현장은 No. 로 잇지 않는다 (이름이 다른 행으로 되살아나는 사고 방지)
        · 그 행의 이름이 앱의 다른 현장 이름이면 잇지 않는다 (이름 주인이 가져가야 함) */
-    if (no && !site.deleted) {
+    if (no && !site.deleted && noOk !== false) {
       const byNo = rows.filter(r => String(r.no || "").trim() === no);
       if (byNo.length === 1 && !(appNames && normName(byNo[0].school) !== normName(site.school) && appNames.has(normName(byNo[0].school)))) return {
         row: byNo[0],
